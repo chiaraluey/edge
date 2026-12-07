@@ -17,7 +17,7 @@ Live feeds are public endpoints called straight from the browser (both allow COR
 ## Run
 
 ```sh
-python3 -m http.server 8000      # ES modules need http, not file://
+python3 scripts/serve.py 8000    # static files + Deribit proxy (ES modules need http)
 python3 scripts/fetch_data.py    # refresh data/prices.json
 node tests/math.test.mjs
 ```

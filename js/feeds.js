@@ -68,11 +68,12 @@ export const coinbase = () => (cb ||= new CoinbaseFeed('BTC-USD').start());
 
 const MON = { JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5, JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11 };
 export async function deribitChain(currency = 'BTC') {
-  const base = 'https://www.deribit.com/api/v2/public/';
-  const [sum, idx] = await Promise.all([
+  const get = (base) => Promise.all([
     fetch(`${base}get_book_summary_by_currency?currency=${currency}&kind=option`).then((r) => r.json()),
     fetch(`${base}get_index_price?index_name=${currency.toLowerCase()}_usd`).then((r) => r.json()),
   ]);
+  // Deribit only sends CORS headers for some origins; scripts/serve.py proxies /deribit/ for local use.
+  const [sum, idx] = await get('https://www.deribit.com/api/v2/public/').catch(() => get('deribit/'));
   const now = Date.now(), byExp = new Map();
   for (const o of sum.result) {
     const [, e, k, cp] = o.instrument_name.split('-');
