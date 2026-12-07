@@ -72,15 +72,17 @@ export function acSimulate(p, x, z) {
 export function pairsData(p, seed) {
   const r = new RNG(seed), n = p.n;
   const x = [], y = [], beta = [], spread = [];
-  let lx = 50, b = 1.5, s = 0, drift = 0;
+  // Hedge ratio drifts in *returns* space: dy = b_t dx + ds, so the pair stays tradeable
+  // locally but any fixed hedge accumulates exposure.
+  let lx = 50, ly = 10 + 1.5 * 50, b = 1.5, s = 0, walk = 0;
   for (let t = 0; t < n; t++) {
-    lx += 0.6 * r.n();
-    lx = Math.max(5, lx);
-    drift += p.betaDrift * r.n() * 0.02;
-    drift *= 0.995;
-    b = Math.max(0.3, b + drift * 0.05 + p.betaDrift * 0.004 * r.n());
-    s += -p.ouSpeed * s + p.ouVol * r.n();
-    x.push(lx); beta.push(b); spread.push(s); y.push(10 + b * lx + s);
+    const dx = Math.max(5, lx + 0.6 * r.n()) - lx;
+    lx += dx;
+    walk += p.betaDrift * 0.004 * r.n();
+    b = Math.max(0.3, 1.5 + p.betaDrift * 0.45 * Math.sin((2 * Math.PI * t) / (n * 0.7)) + walk);
+    const ds = -p.ouSpeed * s + p.ouVol * r.n();
+    s += ds; ly += b * dx + ds;
+    x.push(lx); beta.push(b); spread.push(s); y.push(ly);
   }
   return { x, y, beta, spread };
 }
@@ -88,7 +90,7 @@ export function kalman(x, y, delta, Ve = 1) {
   const n = x.length;
   let th = [0, 0], P = [[1e3, 0], [0, 1e3]];
   const Vw = delta / (1 - delta);
-  const out = { alpha: [], beta: [], e: [], Q: [] };
+  const out = { alpha: [], beta: [], e: [], Q: [], Pb: [] };
   for (let t = 0; t < n; t++) {
     // predict
     const R = [[P[0][0] + Vw, P[0][1]], [P[1][0], P[1][1] + Vw]];
@@ -100,7 +102,7 @@ export function kalman(x, y, delta, Ve = 1) {
     const K = [RF[0] / Q, RF[1] / Q];
     th = [th[0] + K[0] * e, th[1] + K[1] * e];
     P = [[R[0][0] - K[0] * RF[0], R[0][1] - K[0] * RF[1]], [R[1][0] - K[1] * RF[0], R[1][1] - K[1] * RF[1]]];
-    out.alpha.push(th[0]); out.beta.push(th[1]); out.e.push(e); out.Q.push(Q);
+    out.alpha.push(th[0]); out.beta.push(th[1]); out.e.push(e); out.Q.push(Q); out.Pb.push(P[1][1]);
   }
   return out;
 }
@@ -151,10 +153,11 @@ export function halfLife(s) {
 }
 
 // ---------- Backtest overfitting ----------
-export function noiseMarket(n, phi, seed, vol = 0.01) {
-  const r = new RNG(seed), ret = new Float64Array(n);
-  let prev = 0;
-  for (let t = 0; t < n; t++) { prev = phi * prev + Math.sqrt(1 - phi * phi) * vol * r.n(); ret[t] = prev; }
+// Daily returns = slow hidden trend + i.i.d. noise. edge = trend sd / noise sd (0 = pure noise).
+export function noiseMarket(n, edge, seed, vol = 0.01) {
+  const r = new RNG(seed), ret = new Float64Array(n), rho = 0.995;
+  let m = edge * vol * r.n();
+  for (let t = 0; t < n; t++) { m = rho * m + Math.sqrt(1 - rho * rho) * edge * vol * r.n(); ret[t] = m + vol * r.n(); }
   return ret;
 }
 export function strategyFamily(N, seed) {

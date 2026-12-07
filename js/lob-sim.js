@@ -131,7 +131,7 @@ export class Heatmap {
     if (this.center === null) this.center = target;
     this.center += (target - this.center) * 0.08;
     if (Math.abs(target - this.center) > rows * 0.35) this.center = target;
-    const top = Math.round(this.center) + rows / 2;
+    const top = Math.round(this.center + rows / 2);
     const off = this.off;
     if (off.width !== cols || off.height !== rows) { off.width = cols; off.height = rows; }
     const octx = off.getContext('2d'), img = octx.createImageData(cols, rows), px = img.data;
