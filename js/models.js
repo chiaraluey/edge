@@ -43,7 +43,7 @@ export function acTrajectory(p, lambda) {
   const x = [];
   for (let j = 0; j <= N; j++) {
     const t = j * tau;
-    x.push(kappa * T > 1e-8 ? (X * Math.sinh(kappa * (T - t))) / Math.sinh(kappa * T) : X * (1 - t / T));
+    x.push(kappa * T > 1e-8 ? X * Math.exp(-kappa * t) * (1 - Math.exp(-2 * kappa * (T - t))) / (1 - Math.exp(-2 * kappa * T)) : X * (1 - t / T));
   }
   return { x, kappa, ...acCost(p, x) };
 }
@@ -220,8 +220,8 @@ export function pbo(R, S = 10) {
       const sr = (i, which) => { let m = 0, q = 0; for (let b = 0; b < S; b++) if (inIS[b] === which) { m += sum[i][b]; q += sq[i][b]; } const cnt = (S / 2) * L; m /= cnt; const v = q / cnt - m * m; return v > 0 ? m / Math.sqrt(v) : 0; };
       let best = 0, bv = -Infinity; const isr = [];
       for (let i = 0; i < N; i++) { const v = sr(i, true); isr.push(v); if (v > bv) { bv = v; best = i; } }
-      const ob = sr(best, false);
-      let rank = 0; for (let i = 0; i < N; i++) if (sr(i, false) < ob) rank++;
+      const osr = Array.from({ length: N }, (_, i) => sr(i, false)), ob = osr[best];
+      let rank = 0; for (let i = 0; i < N; i++) if (osr[i] < ob) rank++;
       const w = (rank + 1) / (N + 1);
       logits.push(Math.log(w / (1 - w)));
       pairs.push([bv, ob]);

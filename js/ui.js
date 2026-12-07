@@ -54,20 +54,31 @@ export function stats(parent, keys) { // keys: [[id,label]] -> setter(id, text, 
   return (id, text, cls = '') => { const c = cells[id]; if (c.textContent !== text) c.textContent = text; c.className = 'sv ' + cls; };
 }
 
-// Standard module scaffold: header, controls column, stage grid, notes.
-export function scaffold(root, { num, title, thesis, notes, math }) {
+// Module scaffold: header bar with status, controls column, stage grid, collapsible model notes.
+export function scaffold(root, { code, title, src, math }) {
   const ctl = h('div', { class: 'controls' });
   const stage = h('div', { class: 'stage' });
+  const st = h('span', { class: 'st' }, h('i'), h('span', {}, 'LOADING'));
   const el = h('section', { class: 'module' },
-    h('header', { class: 'mhead' },
-      h('div', { class: 'mnum' }, num),
-      h('div', {}, h('h1', {}, title), h('p', { class: 'thesis' }, thesis))),
+    h('header', { class: 'mhead' }, h('span', { class: 'code' }, code), h('h1', {}, title), h('span', { class: 'src' }, src + '  '), st),
     h('div', { class: 'mbody' }, ctl, stage),
-    h('div', { class: 'notes' },
-      h('div', { class: 'notice' }, h('h3', {}, 'What to notice'), h('ul', {}, notes.map((n) => h('li', { html: n })))),
-      h('details', { class: 'math' }, h('summary', {}, 'The math'), h('div', { class: 'eq', html: math }))));
+    math ? h('details', { class: 'math' }, h('summary', {}, 'MODEL'), h('div', { class: 'eq', html: math })) : null);
   root.append(el);
-  return { el, ctl, stage };
+  const status = (text, cls = '') => { st.className = 'st ' + cls; st.lastChild.textContent = text; };
+  return { el, ctl, stage, status };
+}
+
+export function select(parent, label, options, value, fn) {
+  const s = h('select', { onchange: () => fn(s.value) }, options.map((o) => h('option', { value: o }, o)));
+  s.value = value;
+  parent.append(h('label', { class: 'ctl' }, h('span', { class: 'lab' }, label), s));
+  return s;
+}
+
+export function table(parent, cls = 'span4') {
+  const box = h('div', { class: 'tbl ' + cls });
+  parent.append(box);
+  return (head, rows) => { box.innerHTML = '<table><tr>' + head.map((x) => `<th>${x}</th>`).join('') + '</tr>' + rows.map((r) => '<tr>' + r.map((x) => `<td>${x}</td>`).join('') + '</tr>').join('') + '</table>'; };
 }
 
 export function group(parent, title) {

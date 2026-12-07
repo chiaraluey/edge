@@ -1,111 +1,112 @@
-import { h, sliders, button, stats, scaffold, group, loop } from '../ui.js';
-import { makeCanvas, Frame, C, extent, histogram, fmt } from '../plot.js';
-import { acTrajectory, acSimulate } from '../models.js';
-import { RNG, mean, std } from '../math.js';
+import { sliders, stats, scaffold, group, table } from '../ui.js';
+import { makeCanvas, Frame, C } from '../plot.js';
+import { coinbase } from '../feeds.js';
+import { acTrajectory } from '../models.js';
+import { ols } from '../math.js';
 
-const money = (v) => '$' + fmt(v, 0);
+// Average $ shortfall per BTC from walking one side of the live book for n BTC (null if the book is too thin).
+function walk(levels, mid, n) {
+  let left = n, cost = 0;
+  for (const [p, q] of levels) { const f = Math.min(left, q); cost += f * Math.abs(p - mid); left -= f; if (left <= 1e-12) return cost / n; }
+  return null;
+}
 
 export default {
-  id: 'exec', short: 'Exec', title: 'Optimal Execution', hook: 'Almgren–Chriss: selling 1M shares fast costs impact, selling slow costs risk. Find the frontier.',
-  mount(root, num) {
-    const { ctl, stage } = scaffold(root, {
-      num, title: 'Optimal Execution',
-      thesis: 'You must sell a million shares within a week. Sell fast and you crush the price (impact). Sell slow and the market may drift away from you (risk). Almgren–Chriss solve this exactly: every risk aversion λ gives one optimal schedule, and together they trace an efficient frontier, just like Markowitz but for trading.',
-      notes: [
-        'At λ = 0 the optimal plan is <b>TWAP</b> (sell evenly). The frontier is flat there, so the <b>first bit of risk reduction is almost free</b>: a small λ cuts variance a lot for a tiny extra cost.',
-        'Higher λ front-loads the sale. The curve is a hyperbolic sine with "half-life" 1/κ: the time scale on which the trader wants to be done.',
-        'Dumping everything at once has zero risk but enormous temporary impact. Look at how far right the "dump" histogram sits.',
-        'Same random shocks drive every strategy in the live panel, so the gap between them is pure strategy, not luck.',
-      ],
-      math: `Price: Sₖ = Sₖ₋₁ + σ√τ·ξₖ − τ·γ·vₖ (permanent impact). Fill price: S̃ₖ = Sₖ₋₁ − ε − η·vₖ (temporary impact), vₖ = nₖ/τ.
-<code>E[cost] = ½γX² + εΣ|nₖ| + (η̃/τ)Σnₖ²,   Var = σ²τ Σ xₖ²,   η̃ = η − ½γτ</code>Minimising E + λ·Var gives
-<code>xⱼ = X · sinh(κ(T − tⱼ)) / sinh(κT),   (2/τ²)(cosh κτ − 1) = λσ²/η̃</code>Defaults are the paper's example: X = 10⁶ shares at $50, σ = 0.95 $/√day, η = 2.5·10⁻⁶, γ = 2.5·10⁻⁷, ε = 0.0625.`,
+  id: 'exec', code: 'EXEC', short: 'Execution',
+  mount(root) {
+    const { ctl, stage, status } = scaffold(root, {
+      code: 'EXEC', title: 'Almgren–Chriss liquidation calibrated to the live BTC book', src: 'COINBASE · impact from current depth, σ and OFI β from the last 6 min',
+      math: `Sell X over T split into N slices of τ = T/N.  Per-slice book cost fitted on the live bid side:
+<code>c(n)·n ≈ ε·n + η′·n²   ⇒  η̃ = η′·τ,  ε ≈ half-spread</code>
+Permanent impact γ = OFI regression β ($ per BTC of net flow).  σ in $/√min from 1s mid changes.
+<code>xⱼ = X·sinh(κ(T − tⱼ)) / sinh(κT),   κ² ≈ λσ²/η̃,  η̃ = η − γτ/2 = η′τ</code>
+<code>E = ½γX² + εΣ|nₖ| + (η̃/τ)Σnₖ²      V = σ²τ Σ xₖ²</code>
+Costs shown exclude ½γX², which is the same for every schedule that completes.
+Power law fit c(n) = a·nᵝ is shown for reference (square-root law ⇒ β ≈ 0.5).`,
     });
-    const g = group(ctl, 'Order');
-    const P = sliders(g, [
-      { key: 'lambda', label: 'Risk aversion λ', min: 1e-8, max: 1e-4, value: 2e-7, log: true, fmt: (v) => v.toExponential(1) },
-      { key: 'X', label: 'Shares to sell', min: 1e5, max: 5e6, value: 1e6, log: true, fmt: (v) => fmt(v, 0) },
-      { key: 'T', label: 'Horizon (days)', min: 1, max: 20, value: 5, step: 1 },
-      { key: 'sigma', label: 'Volatility σ ($/√day)', min: 0.2, max: 3, value: 0.95, step: 0.05 },
-      { key: 'eta', label: 'Temporary impact η', min: 5e-7, max: 2e-5, value: 2.5e-6, log: true, fmt: (v) => v.toExponential(1) },
-      { key: 'gamma', label: 'Permanent impact γ', min: 0, max: 2e-6, value: 2.5e-7, step: 1e-8, fmt: (v) => v.toExponential(1) },
-    ], () => recompute());
-    const g2 = group(ctl, 'Simulation');
-    button(g2, 'New shocks', () => { seed++; recompute(); });
-    g2.append(h('div', { class: 'hint' }, '2,000 Monte Carlo executions per setting.'));
+    const P = sliders(group(ctl, 'Order'), [
+      { key: 'X', label: 'Sell size (BTC)', min: 0.5, max: 200, value: 25, log: true, fmt: (v) => v.toFixed(1) },
+      { key: 'T', label: 'Horizon (min)', min: 1, max: 240, value: 30, log: true, fmt: (v) => v.toFixed(0) },
+      { key: 'N', label: 'Slices', min: 5, max: 120, value: 30, step: 1 },
+      { key: 'lam', label: 'Risk aversion λ', min: 1e-9, max: 1e-3, value: 1e-6, log: true, fmt: (v) => v.toExponential(0) },
+    ], () => draw());
+    const S = stats(stage, [['sig', 'σ $/√min'], ['eps', 'ε $'], ['eta', 'η′ $/BTC²'], ['gam', 'γ $/BTC'], ['pw', 'Impact exp β'], ['dep', 'Bid depth BTC'], ['now', 'Dump now bp'], ['ac', 'AC E[cost] bp'], ['sd', 'AC sd bp']]);
+    const ci = makeCanvas(stage, 'span6 h300'), cs = makeCanvas(stage, 'span6 h300'), cf = makeCanvas(stage, 'span6 h300');
+    const tb = table(stage, 'span6');
+    const fI = new Frame(ci, { title: 'Book walk cost vs size', pad: { l: 50 } }), fS = new Frame(cs, { title: 'Holdings schedule' }), fF = new Frame(cf, { title: 'Efficient frontier', pad: { l: 50 } });
+    const feed = coinbase();
+    let cal = null, n = 0;
 
-    const st = stats(stage, [['E', 'E[cost] optimal'], ['sd', 'σ[cost] optimal'], ['Et', 'E[cost] TWAP'], ['sdt', 'σ[cost] TWAP'], ['dv', 'Variance cut'], ['de', 'Extra cost'], ['hl', 'Half-life 1/κ'], ['dump', 'E[cost] dump']]);
-    const tr = makeCanvas(stage, 'span6 h340'), bars = makeCanvas(stage, 'span6 h340');
-    const fr = makeCanvas(stage, 'span4 h300'), lv = makeCanvas(stage, 'span4 h300'), hs = makeCanvas(stage, 'span4 h300');
-    const fT = new Frame(tr, { title: 'Holdings over time' }), fB = new Frame(bars, { title: 'Shares sold per interval' });
-    const fF = new Frame(fr, { title: 'Efficient frontier' }), fV = new Frame(lv, { title: 'Live execution · same shocks' }), fH = new Frame(hs, { title: 'Implementation shortfall' });
-
-    let seed = 3, M = null, anim = 0;
-    const prm = () => ({ X: P.X, T: P.T, N: 50, sigma: P.sigma, eta: P.eta, gamma: P.gamma, eps: 0.0625, S0: 50 });
-    function recompute() {
-      const p = prm();
-      const opt = acTrajectory(p, P.lambda), twap = acTrajectory(p, 0);
-      const dump = [p.X, ...new Array(p.N).fill(0)];
-      const family = Array.from({ length: 9 }, (_, i) => acTrajectory(p, 1e-8 * Math.pow(1e4, i / 8)));
-      const front = Array.from({ length: 60 }, (_, i) => acTrajectory(p, 1e-9 * Math.pow(1e6, i / 59)));
-      const rng = new RNG(seed), sims = { opt: [], twap: [], dump: [] };
-      let liveZ = null;
-      for (let s = 0; s < 2000; s++) {
-        const z = Array.from({ length: p.N }, () => rng.n());
-        if (!liveZ) liveZ = z;
-        sims.opt.push(acSimulate(p, opt.x, z).shortfall); sims.twap.push(acSimulate(p, twap.x, z).shortfall); sims.dump.push(acSimulate(p, dump, z).shortfall);
+    function calibrate() {
+      const sn = feed.snaps, s = sn.at(-1);
+      if (!s || sn.length < 40) return null;
+      const d = [], xo = [], yo = [];
+      for (let i = 4; i < sn.length; i += 4) {
+        d.push(sn[i].mid - sn[i - 4].mid); yo.push(sn[i].mid - sn[i - 4].mid);
+        let o = 0; for (let j = i - 3; j <= i; j++) o += sn[j].ofi; xo.push(o);
       }
-      const live = { opt: acSimulate(p, opt.x, liveZ), twap: acSimulate(p, twap.x, liveZ), dump: acSimulate(p, dump, liveZ) };
-      M = { p, opt, twap, dump, family, front, sims, live };
-      anim = 0;
-      st('E', money(opt.E)); st('sd', money(Math.sqrt(opt.V)), 'good'); st('Et', money(twap.E)); st('sdt', money(Math.sqrt(twap.V)), 'bad');
-      st('dv', ((1 - opt.V / twap.V) * 100).toFixed(0) + '%', 'good'); st('de', '+' + ((opt.E / twap.E - 1) * 100).toFixed(1) + '%', 'warn');
-      st('hl', opt.kappa > 0 ? (1 / opt.kappa).toFixed(2) + ' d' : '∞'); st('dump', money(mean(sims.dump)), 'bad');
+      const sig = Math.sqrt(d.reduce((a, x) => a + x * x, 0) / d.length) * Math.sqrt(60);
+      const depth = s.bids.reduce((a, l) => a + l[1], 0), sizes = [], bidC = [], askC = [];
+      for (let i = 0; i <= 40; i++) {
+        const q = depth * 0.9 * Math.pow(10, -3 + (3 * i) / 40);
+        const cb = walk(s.bids, s.mid, q), ca = walk(s.asks, s.mid, q);
+        if (cb != null) { sizes.push(q); bidC.push(cb); askC.push(ca); }
+      }
+      const lin = ols(sizes, bidC); // c(n) = ε + η′n
+      const pw = ols(sizes.map(Math.log), bidC.map((c) => Math.log(Math.max(c, 1e-6))));
+      const g = Math.max(0, ols(xo, yo).b);
+      return { s, sig, depth, sizes, bidC, askC, eps: Math.max(0, lin.a), etaP: Math.max(1e-6, lin.b), gamma: g, pw: pw.b, pa: Math.exp(pw.a) };
     }
-    recompute();
 
-    const stop = loop((dt) => {
-      if (!M) return;
-      anim = Math.min(1, anim + dt * 0.35);
-      const { p, opt, twap, family, front, sims, live } = M, N = p.N, tau = p.T / N, ts = Array.from({ length: N + 1 }, (_, j) => j * tau);
-      const k = Math.max(1, Math.round(anim * N));
-      fT.clear().set(0, p.T, 0, p.X * 1.05).axes({ fx: (v) => v.toFixed(0) + 'd', fy: (v) => fmt(v, 0) });
-      family.forEach((f, i) => fT.line(ts, f.x, `hsl(${200 - i * 18},90%,62%)`, 1, 0.35));
-      fT.line(ts, twap.x, C.white, 1.3, 0.8, [5, 4]);
-      fT.line(ts, opt.x.slice(0, k + 1), C.amber, 2.6);
-      fT.dots([ts[k]], [opt.x[k]], C.amber, 4);
-      fT.legend([['optimal', C.amber], ['TWAP', C.white], ['λ family', C.blue]]);
-      const nOpt = opt.x.slice(1).map((v, i) => opt.x[i] - v), nTw = twap.x.slice(1).map((v, i) => twap.x[i] - v);
-      fB.clear().set(0, p.T, 0, Math.max(...nOpt) * 1.1).axes({ fx: (v) => v.toFixed(0) + 'd', fy: (v) => fmt(v, 0) });
-      fB.clip((c) => {
-        const bw = fB.X(tau) - fB.X(0);
-        nOpt.forEach((n, i) => { c.fillStyle = i < k ? C.amber : 'rgba(255,176,32,0.25)'; c.fillRect(fB.X(i * tau) + 1, fB.Y(n), bw - 2, fB.Y(0) - fB.Y(n)); });
+    function draw() {
+      if (!cal) return;
+      const { s, sig, eps, etaP, gamma } = cal, X = P.X, N = Math.round(P.N), T = P.T, tau = T / N, mid = s.mid;
+      const eta = etaP * tau + 0.5 * gamma * tau, perm = 0.5 * gamma * X * X;
+      const p = { X, T, N, sigma: sig, eta, gamma, eps };
+      const bp = (usd) => (usd / (X * mid)) * 1e4;
+      const runs = [['TWAP (λ→0)', 1e-12, C.dim], ['AC λ', P.lam, C.amber], ['AC 100λ', P.lam * 100, C.red]].map(([lab, l, col]) => {
+        const { x, E, V } = acTrajectory(p, l), c = { E, V }; return { lab, x, col, E: c.E - perm, sd: Math.sqrt(c.V) };
       });
-      fB.line(ts.slice(0, N).map((t) => t + tau / 2), nTw, C.white, 1.3, 0.8, [5, 4]);
-      // frontier
-      const xs = front.map((f) => Math.sqrt(f.V)), ys = front.map((f) => f.E);
-      const [x0, x1] = extent([xs], 0.08), [y0, y1] = extent([ys], 0.08);
-      fF.clear().set(x0, x1, y0, y1).axes({ fx: money, fy: money, xlabel: 'σ[cost]', ylabel: 'E[cost]' });
-      fF.line(xs, ys, C.blue, 2);
-      fF.dots([Math.sqrt(twap.V)], [twap.E], C.white, 4); fF.label('TWAP', Math.sqrt(twap.V), twap.E, C.white, 'right', -7, 0);
-      fF.dots([Math.sqrt(opt.V)], [opt.E], C.amber, 5); fF.label('you', Math.sqrt(opt.V), opt.E, C.amber, 'left', 8, 0);
-      // live
-      const [ly0, ly1] = extent([live.opt.path, live.twap.path, live.dump.exec, live.opt.exec], 0.05);
-      fV.clear().set(0, p.T, ly0, ly1).axes({ fx: (v) => v.toFixed(0) + 'd', fy: (v) => '$' + v.toFixed(1) });
-      fV.line(ts, live.twap.path.slice(0, k + 1), C.white, 1.2, 0.6, [4, 3]);
-      fV.line(ts, live.opt.path.slice(0, k + 1), C.amber, 1.8);
-      fV.dots(ts.slice(1, k + 1).map((t) => t - tau / 2), live.opt.exec.slice(0, k), C.amber, 1.6, 0.8);
-      fV.dots([tau / 2], [live.dump.exec[0]], C.red, 5); fV.label('dump fill', tau / 2, live.dump.exec[0], C.red, 'left', 8, 0);
-      fV.hline(p.S0, C.dim);
-      // histogram
-      const [hlo, hhi] = extent([sims.opt, sims.twap], 0.02);
-      const ho = histogram(sims.opt, hlo, hhi, 46), ht = histogram(sims.twap, hlo, hhi, 46);
-      fH.clear().set(hlo, hhi, 0, Math.max(...ho.counts, ...ht.counts) * 1.1).axes({ fx: money, fy: (v) => v.toFixed(0), nx: 4 });
-      fH.hist(ht.edges, ht.counts, C.white, 0.25); fH.hist(ho.edges, ho.counts, C.amber, 0.65);
-      fH.vline(mean(sims.opt), C.amber); fH.vline(mean(sims.twap), C.white);
-      fH.legend([['optimal', C.amber], ['TWAP', C.white]]);
-      fH.label(`dump ≈ ${money(mean(sims.dump))} →`, hhi, 0, C.red, 'right', -6, -12);
+      const dump = walk(s.bids, mid, X);
+      // Impact curve
+      fI.clear().set(Math.log10(cal.sizes[0]), Math.log10(cal.sizes.at(-1)), 0, Math.max(...cal.bidC, ...cal.askC.filter(isFinite)) / mid * 1e4 * 1.1);
+      fI.clip(() => {
+        const lx = cal.sizes.map(Math.log10);
+        fI.line(lx, cal.bidC.map((c) => c / mid * 1e4), C.green, 1.6); fI.line(lx, cal.askC.map((c) => (c ?? NaN) / mid * 1e4), C.red, 1.6);
+        fI.line(lx, cal.sizes.map((q) => (cal.pa * Math.pow(q, cal.pw)) / mid * 1e4), C.amber, 1, 1, [4, 3]);
+        fI.vline(Math.log10(X), C.white);
+      });
+      fI.axes({ fx: (v) => (10 ** v).toPrecision(2), fy: (v) => v.toFixed(1), xlabel: 'BTC', ylabel: 'bp vs mid' });
+      fI.legend([['sell (bids)', C.green], ['buy (asks)', C.red], [`a·n^${cal.pw.toFixed(2)}`, C.amber]]);
+      // Schedules
+      const tg = Array.from({ length: N + 1 }, (_, j) => j * tau);
+      fS.clear().set(0, T, 0, X * 1.05);
+      fS.clip(() => runs.forEach((r) => fS.line(tg, r.x, r.col, r.col === C.amber ? 2 : 1.3)));
+      fS.axes({ fx: (v) => v.toFixed(0), fy: (v) => v.toFixed(1), xlabel: 'minutes', ylabel: 'BTC held' });
+      fS.legend(runs.map((r) => [r.lab, r.col]));
+      // Frontier
+      const fr = [];
+      for (let i = 0; i <= 60; i++) { const l = Math.pow(10, -9 + i * 0.12), c = acTrajectory(p, l); fr.push([bp(Math.sqrt(c.V)), bp(c.E - perm)]); }
+      const xs = fr.map((f) => f[0]), ys = fr.map((f) => f[1]);
+      fF.clear().set(0, Math.max(...xs) * 1.05, 0, Math.max(...ys, dump ? bp(dump * X) : 0) * 1.1);
+      fF.clip(() => { fF.line(xs, ys, C.blue, 1.6); runs.forEach((r) => fF.dots([bp(r.sd)], [bp(r.E)], r.col, 5)); if (dump) fF.dots([0], [bp(dump * X)], C.white, 5); });
+      fF.axes({ fy: (v) => v.toFixed(1), fx: (v) => v.toFixed(1), xlabel: 'sd of cost, bp', ylabel: 'E[cost] bp' });
+      fF.legend([['market order now', C.white], ['frontier', C.blue]]);
+      const usd = (v) => '$' + Math.round(v).toLocaleString();
+      tb(['Strategy', 'E[cost] $', 'bp', 'sd $', 'Max slice BTC'], [
+        ['Market order now', dump ? usd(dump * X) : 'book too thin', dump ? bp(dump * X).toFixed(2) : '—', '0', X.toFixed(2)],
+        ...runs.map((r) => [r.lab, usd(r.E), bp(r.E).toFixed(2), usd(r.sd), Math.max(...r.x.slice(1).map((v, i) => r.x[i] - v)).toFixed(2)]),
+      ]);
+      S('sig', sig.toFixed(1)); S('eps', eps.toFixed(2)); S('eta', etaP.toExponential(2)); S('gam', gamma.toFixed(2)); S('pw', cal.pw.toFixed(2), 'am');
+      S('dep', cal.depth.toFixed(1)); S('now', dump ? bp(dump * X).toFixed(2) : 'thin', 'dn'); S('ac', bp(runs[1].E).toFixed(2), 'am'); S('sd', bp(runs[1].sd).toFixed(2));
+    }
+    const unsub = feed.on(() => {
+      if (n++ % 4) return;
+      cal = calibrate();
+      if (!cal) { status('WARMING UP · need ~10s of book', ''); return; }
+      status(`LIVE  mid ${cal.s.mid.toFixed(2)}`, 'live');
+      draw();
     });
-    return () => { stop(); [tr, bars, fr, lv, hs].forEach((o) => o.dispose()); };
+    return () => { unsub(); [ci, cs, cf].forEach((o) => o.dispose()); };
   },
 };

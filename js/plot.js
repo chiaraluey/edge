@@ -1,10 +1,10 @@
 // Minimal canvas plotting layer.
 export const C = {
-  bg: '#05070a', panel: '#0a0e13', grid: 'rgba(160,190,220,0.07)', axis: 'rgba(160,190,220,0.22)',
-  text: '#c7d2dd', dim: '#5f6b78', green: '#22e39b', red: '#ff4466', blue: '#3fc8ff', amber: '#ffb020',
-  violet: '#a98bff', white: '#eef3f8', pink: '#ff6bd6',
+  bg: '#000', panel: '#0b0c0e', grid: 'rgba(255,255,255,0.05)', axis: 'rgba(255,255,255,0.14)',
+  text: '#c9ccd1', dim: '#6b7079', green: '#2bd47d', red: '#f0504a', blue: '#4aa3f0', amber: '#f5a623',
+  violet: '#9b8cf0', white: '#e8eaed', pink: '#e06cc0',
 };
-export const FONT = '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+export const FONT = '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
 
 export function makeCanvas(parent, cls = '') {
   const wrap = document.createElement('div');
@@ -103,7 +103,7 @@ export class Frame {
     c.strokeRect(this.pad.l + 0.5, this.pad.t + 0.5, this.iw, this.ih);
     if (this.title) {
       c.textAlign = 'left'; c.textBaseline = 'alphabetic'; c.fillStyle = C.text;
-      c.font = `600 10.5px ${FONT}`;
+      c.font = `500 10px ${FONT}`;
       c.fillText(this.title.toUpperCase(), this.pad.l, this.pad.t - 9);
     }
     if (xlabel) { c.textAlign = 'right'; c.textBaseline = 'bottom'; c.fillStyle = C.dim; c.font = `10px ${FONT}`; c.fillText(xlabel, this.o.w - this.pad.r - 4, this.o.h - this.pad.b - 3); }
